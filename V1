@@ -1,0 +1,65 @@
+# =========================
+# Script B (SYSTEM): Apply Wallpaper + Lock for Logged-In User
+# =========================
+
+$ErrorActionPreference = "Stop"
+
+$logDir = "C:\ProgramData\Hive\Logs"
+$logFile = Join-Path $logDir "BGInfo-ScriptB.log"
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+Start-Transcript -Path $logFile -Append | Out-Null
+
+try {
+    Write-Host "=== START Script B ==="
+
+    $wallpaperPath = "C:\Windows\System32\SysInternals\BGInfo\dark-wallpaper.png"
+    if (-not (Test-Path $wallpaperPath)) { throw "Wallpaper file missing at $wallpaperPath" }
+
+    # Identify interactive user SID by finding explorer.exe owner
+    $explorer = Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $explorer) {
+        throw "No explorer.exe found. A user does not appear to be logged in."
+    }
+
+    $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($explorer.Id)" |
+             Invoke-CimMethod -MethodName GetOwner)
+
+    if (-not $owner.User) { throw "Could not determine logged-in user from explorer.exe owner." }
+
+    $username = "$($owner.Domain)\$($owner.User)"
+    Write-Host "Detected logged-in user: $username"
+
+    # Get SID for that user
+    $sid = (New-Object System.Security.Principal.NTAccount($username)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    Write-Host "User SID: $sid"
+
+    # Ensure hive exists
+    $desktopPath = "Registry::HKEY_USERS\$sid\Control Panel\Desktop"
+    if (-not (Test-Path $desktopPath)) {
+        throw "User hive not loaded at $desktopPath (user may not be fully logged in)."
+    }
+
+    # Set wallpaper + style
+    Set-ItemProperty -Path $desktopPath -Name "Wallpaper" -Value $wallpaperPath -Force
+    Set-ItemProperty -Path $desktopPath -Name "WallpaperStyle" -Value "2" -Force
+    Set-ItemProperty -Path $desktopPath -Name "TileWallpaper" -Value "0" -Force
+
+    # Lock wallpaper changes for that user
+    $policyPath = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop"
+    if (-not (Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
+    New-ItemProperty -Path $policyPath -Name "NoChangingWallPaper" -Value 1 -PropertyType DWord -Force | Out-Null
+
+    # Force refresh (best-effort)
+    Write-Host "Refreshing wallpaper..."
+    RUNDLL32.EXE user32.dll,UpdatePerUserSystemParameters 1, True | Out-Null
+
+    Write-Host "=== SUCCESS Script B ==="
+}
+catch {
+    Write-Host "=== FAILURE Script B ==="
+    Write-Host $_.Exception.Message
+    throw
+}
+finally {
+    Stop-Transcript | Out-Null
+}
