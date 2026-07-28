@@ -1,24 +1,21 @@
 <#
 Purpose/Scope:
-    Installs and configures Sysinternals BGInfo for enterprise-managed devices.
+    Applies the standardized BGInfo wallpaper to the currently logged-on user.
 
     This script is intended to run as the Local SYSTEM account through
-    NinjaOne. It downloads a validated BGInfo package, verifies its integrity,
-    extracts the application, prepares supporting files, configures Windows,
-    and registers BGInfo to execute automatically at user logon.
+    NinjaOne after BGInfo has been installed.
 
-    The deployment performs the following tasks:
+    The script performs the following tasks:
 
-        • Download the approved BGInfo deployment package.
-        • Validate package integrity using file size and SHA256 hash.
-        • Extract BGInfo into the installation directory.
-        • Generate a standard wallpaper for BGInfo.
-        • Configure Windows policies.
-        • Register BGInfo to run automatically at user sign-in.
-        • Perform an initial BGInfo execution.
+        • Identifies the currently logged-on interactive user.
+        • Resolves the user's Security Identifier (SID).
+        • Updates the user's wallpaper registry settings.
+        • Prevents the user from changing the managed wallpaper.
+        • Refreshes the desktop so the wallpaper change takes effect
+          immediately whenever possible.
 
-    Any unrecoverable error causes the script to terminate and return a failure
-    status to NinjaOne.
+    This script modifies only the currently logged-on user's registry hive.
+    If no interactive user is logged in, the deployment will fail.
 
 .NOTES
     Author      : Jefferson Kim
@@ -30,19 +27,20 @@ Purpose/Scope:
 # Script Configuration
 #------------------------------------------------------------------------------
 
-# Convert all non-terminating errors into terminating errors so that any
-# unexpected issue is handled consistently by the Try/Catch block.
+# Treat all non-terminating errors as terminating so they are handled
+# consistently by the Try/Catch block.
+
 $ErrorActionPreference = "Stop"
 
 #------------------------------------------------------------------------------
 # Initialize Logging
 #------------------------------------------------------------------------------
 
-# Store deployment logs in a centralized location that is accessible regardless
-# of the currently logged-on user.
+# Store deployment logs in a centralized location that is available to all
+# users and administrators.
 
 $logDirectory = "C:\ProgramData\Hive\Logs"
-$logFile = Join-Path $logDirectory "BGInfo-ScriptA.log"
+$logFile = Join-Path $logDirectory "BGInfo-ScriptB.log"
 
 if (-not (Test-Path $logDirectory)) {
 
@@ -57,342 +55,201 @@ Start-Transcript -Path $logFile -Append | Out-Null
 
 try {
 
-    Write-Host "[INFO] Starting BGInfo deployment."
+    Write-Host "[INFO] Starting BGInfo wallpaper configuration."
 
     #--------------------------------------------------------------------------
-    # Package Configuration
+    # Configuration
     #--------------------------------------------------------------------------
 
-    # These values identify the approved BGInfo deployment package.
-    # Update only when publishing a new version of BGInfo.
+    # Define the managed wallpaper location.
 
-    $downloadUrl =
-        "https://drive.google.com/uc?export=download&id=1jGRFj5lbu6kfh_f2m15A6gntW2zf8cW7"
-
-    $expectedHash =
-        "1A5B8CFF9A66267BC6A5CAB0C750DCDF623E5E2C45DD96E156718FDE0BCC9D06"
-
-    $expectedFileSize = 2375829
-
-    #--------------------------------------------------------------------------
-    # Installation Paths
-    #--------------------------------------------------------------------------
-
-    # Define the permanent installation locations used throughout the script.
-
-    $installRoot       = "C:\Windows\System32\SysInternals"
-    $zipFile           = Join-Path $installRoot "BGInfo.zip"
-    $extractPath       = Join-Path $installRoot "BGInfo"
-
-    $bgInfoExecutable  = Join-Path $extractPath "Bginfo64.exe"
-    $configurationFile = Join-Path $extractPath "ConfigFile.bgi"
-
-    $wallpaperPath     = Join-Path $extractPath "dark-wallpaper.png"
-
-    $bgInfoLog         = "C:\ProgramData\Hive\Logs\BGInfo-Run.log"
-
-    #--------------------------------------------------------------------------
-    # Prepare Installation Directory
-    #--------------------------------------------------------------------------
-
-    # Create the installation directory if it does not already exist.
-
-    if (-not (Test-Path $extractPath)) {
-
-        Write-Host "[INFO] Creating installation directory."
-
-        New-Item `
-            -Path $extractPath `
-            -ItemType Directory `
-            -Force | Out-Null
-
-    }
-
-    #--------------------------------------------------------------------------
-    # Download BGInfo Package
-    #--------------------------------------------------------------------------
-
-    # Download the approved BGInfo deployment package.
-
-    Write-Host "[INFO] Downloading BGInfo package..."
-
-    Invoke-WebRequest `
-        -Uri $downloadUrl `
-        -OutFile $zipFile
-
-    Write-Host "[SUCCESS] Package download completed."
-
-    #--------------------------------------------------------------------------
-    # Validate Download Size
-    #--------------------------------------------------------------------------
-
-    # Confirm the downloaded archive size matches the expected value.
-    # This provides an initial validation before calculating the SHA256 hash.
-
-    $downloadedSize = (Get-Item $zipFile).Length
-
-    Write-Host "[INFO] Download Size : $downloadedSize bytes"
-
-    if ($downloadedSize -ne $expectedFileSize) {
-
-        throw (
-            "Downloaded archive size does not match the expected value. " +
-            "Expected $expectedFileSize bytes but received $downloadedSize bytes."
-        )
-
-    }
-
-    Write-Host "[SUCCESS] File size validation passed."
-
-    #--------------------------------------------------------------------------
-    # Validate Package Integrity
-    #--------------------------------------------------------------------------
-
-    # Verify the downloaded archive has not been corrupted or modified.
-    # SHA256 validation ensures the deployment package matches the approved
-    # release.
-
-    Write-Host "[INFO] Validating package integrity..."
-
-    $actualHash = (
-        Get-FileHash `
-            -Path $zipFile `
-            -Algorithm SHA256
-    ).Hash
-
-    Write-Host "[INFO] SHA256 : $actualHash"
-
-    if ($actualHash -ne $expectedHash) {
-
-        throw (
-            "SHA256 verification failed. " +
-            "Expected $expectedHash but received $actualHash."
-        )
-
-    }
-
-    Write-Host "[SUCCESS] Package validation completed successfully."
-
-    #--------------------------------------------------------------------------
-    # Extract BGInfo Package
-    #--------------------------------------------------------------------------
-
-    # Extract the validated BGInfo archive into the permanent installation
-    # directory.
-
-    Write-Host "[INFO] Extracting BGInfo package..."
-
-    Expand-Archive `
-        -Path $zipFile `
-        -DestinationPath $extractPath `
-        -Force
-
-    # Confirm the BGInfo executable was extracted successfully.
-
-    if (-not (Test-Path $bgInfoExecutable)) {
-
-        throw "Bginfo64.exe was not found after package extraction."
-
-    }
-
-    # Confirm the BGInfo configuration file is present.
-
-    if (-not (Test-Path $configurationFile)) {
-
-        throw "ConfigFile.bgi was not found after package extraction."
-
-    }
-
-    Write-Host "[SUCCESS] BGInfo extracted successfully."
-
-    #--------------------------------------------------------------------------
-    # Generate Standard Wallpaper
-    #--------------------------------------------------------------------------
-
-    # Create a standard black wallpaper if one does not already exist.
-    #
-    # BGInfo overlays system information onto the desktop background. Using a
-    # standardized wallpaper ensures a consistent appearance across all managed
-    # devices while maximizing text readability.
+    $wallpaperPath =
+        "C:\Windows\System32\SysInternals\BGInfo\dark-wallpaper.png"
 
     if (-not (Test-Path $wallpaperPath)) {
 
-        Write-Host "[INFO] Generating standard BGInfo wallpaper..."
+        throw "Managed wallpaper was not found at '$wallpaperPath'."
 
-        Add-Type -AssemblyName System.Drawing
+    }
 
-        $bitmap = New-Object System.Drawing.Bitmap 3840, 2160
-        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    Write-Host "[SUCCESS] Managed wallpaper located."
 
-        $graphics.Clear([System.Drawing.Color]::Black)
+    #--------------------------------------------------------------------------
+    # Identify the Interactive User
+    #--------------------------------------------------------------------------
 
-        $bitmap.Save(
-            $wallpaperPath,
-            [System.Drawing.Imaging.ImageFormat]::Png
+    # BGInfo wallpaper settings are stored within the logged-on user's registry
+    # hive. Because this script executes as Local SYSTEM, it must determine
+    # which user session is currently active.
+    #
+    # Explorer.exe runs within the interactive desktop session and provides a
+    # reliable method of identifying the logged-on user.
+
+    Write-Host "[INFO] Detecting logged-on user..."
+
+    $explorer = Get-Process explorer -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -gt 0 } |
+        Select-Object -First 1
+
+    if (-not $explorer) {
+
+        throw "No interactive Explorer process was found. A user does not appear to be logged on."
+
+    }
+
+    $owner = (
+        Get-CimInstance `
+            Win32_Process `
+            -Filter "ProcessId=$($explorer.Id)" |
+        Invoke-CimMethod `
+            -MethodName GetOwner
+    )
+
+    if (-not $owner.User) {
+
+        throw "Unable to determine the owner of the interactive Explorer process."
+
+    }
+
+    $username = "$($owner.Domain)\$($owner.User)"
+
+    Write-Host "[INFO] Logged-on user : $username"
+
+    #--------------------------------------------------------------------------
+    # Resolve User SID
+    #--------------------------------------------------------------------------
+
+    # Windows stores per-user desktop settings under HKEY_USERS\<SID>.
+    # Resolve the user's SID so registry changes are applied to the correct
+    # profile.
+
+    Write-Host "[INFO] Resolving user SID..."
+
+    $sid = (
+        New-Object System.Security.Principal.NTAccount($username)
+    ).Translate(
+        [System.Security.Principal.SecurityIdentifier]
+    ).Value
+
+    Write-Host "[INFO] User SID : $sid"
+
+    #--------------------------------------------------------------------------
+    # Verify User Registry Hive
+    #--------------------------------------------------------------------------
+
+    # Confirm the user's registry hive has been loaded.
+    #
+    # If the hive is unavailable, the user has likely not completed the logon
+    # process and registry modifications cannot be applied.
+
+    $desktopRegistryPath =
+        "Registry::HKEY_USERS\$sid\Control Panel\Desktop"
+
+    if (-not (Test-Path $desktopRegistryPath)) {
+
+        throw (
+            "The user's registry hive is not available. " +
+            "Expected path: $desktopRegistryPath"
         )
 
-        $graphics.Dispose()
-        $bitmap.Dispose()
-
-        Write-Host "[SUCCESS] Wallpaper created successfully."
-
-    }
-    else {
-
-        Write-Host "[INFO] Existing wallpaper detected. Skipping generation."
-
     }
 
+    Write-Host "[SUCCESS] User registry hive located."
+
     #--------------------------------------------------------------------------
-    # Configure Windows Personalization Policies
+    # Configure Wallpaper
     #--------------------------------------------------------------------------
 
-    # Disable Windows Spotlight and Consumer Experience features.
+    # Apply the managed wallpaper and configure it to display using the
+    # standard 'Fill' presentation style.
+
+    Write-Host "[INFO] Applying wallpaper settings..."
+
+    Set-ItemProperty `
+        -Path $desktopRegistryPath `
+        -Name "Wallpaper" `
+        -Value $wallpaperPath `
+        -Force
+
+    Set-ItemProperty `
+        -Path $desktopRegistryPath `
+        -Name "WallpaperStyle" `
+        -Value "2" `
+        -Force
+
+    Set-ItemProperty `
+        -Path $desktopRegistryPath `
+        -Name "TileWallpaper" `
+        -Value "0" `
+        -Force
+
+    Write-Host "[SUCCESS] Wallpaper registry settings updated."
+
+    #--------------------------------------------------------------------------
+    # Prevent Wallpaper Changes
+    #--------------------------------------------------------------------------
+
+    # Prevent users from changing the organization's managed wallpaper.
     #
-    # These Microsoft-managed features can replace the desktop wallpaper or
-    # lock screen, preventing BGInfo from maintaining a consistent desktop
-    # appearance.
+    # This policy supports a standardized desktop experience across all
+    # managed devices.
 
-    Write-Host "[INFO] Configuring Windows personalization policies..."
+    Write-Host "[INFO] Applying wallpaper policy..."
 
-    $cloudPolicyKey =
-        "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
+    $policyRegistryPath =
+        "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop"
 
-    if (-not (Test-Path $cloudPolicyKey)) {
-
-        Write-Host "[INFO] Creating CloudContent policy key."
+    if (-not (Test-Path $policyRegistryPath)) {
 
         New-Item `
-            -Path $cloudPolicyKey `
+            -Path $policyRegistryPath `
             -Force | Out-Null
 
     }
 
-    Set-ItemProperty `
-        -Path $cloudPolicyKey `
-        -Name "DisableWindowsSpotlightFeatures" `
+    New-ItemProperty `
+        -Path $policyRegistryPath `
+        -Name "NoChangingWallPaper" `
         -Value 1 `
-        -Type DWord `
-        -Force
+        -PropertyType DWord `
+        -Force | Out-Null
 
-    Set-ItemProperty `
-        -Path $cloudPolicyKey `
-        -Name "DisableWindowsConsumerFeatures" `
-        -Value 1 `
-        -Type DWord `
-        -Force
-
-    Write-Host "[SUCCESS] Windows personalization policies configured."
+    Write-Host "[SUCCESS] Wallpaper policy configured."
 
     #--------------------------------------------------------------------------
-    # Configure BGInfo Automatic Startup
+    # Refresh Desktop
     #--------------------------------------------------------------------------
 
-    # Register BGInfo under the machine-wide Run key.
+    # Notify Windows that desktop personalization settings have changed.
     #
-    # This ensures BGInfo executes automatically whenever any user signs into
-    # Windows. The command must remain a single uninterrupted string to ensure
-    # proper execution by Explorer.
+    # This is a best-effort operation. If the wallpaper does not refresh
+    # immediately, the new settings will take effect during the next user
+    # sign-in.
 
-    Write-Host "[INFO] Registering BGInfo startup command..."
+    Write-Host "[INFO] Refreshing desktop wallpaper..."
 
-    $runRegistryPath =
-        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+    RUNDLL32.EXE user32.dll,UpdatePerUserSystemParameters 1, True | Out-Null
 
-    $runValueName = "BGInfo"
-
-    $runCommand =
-        "`"$bgInfoExecutable`" " +
-        "`"$configurationFile`" " +
-        "/timer:0 " +
-        "/silent " +
-        "/nolicprompt " +
-        "/log:`"$bgInfoLog`""
-
-    Set-ItemProperty `
-        -Path $runRegistryPath `
-        -Name $runValueName `
-        -Value $runCommand `
-        -Type String `
-        -Force
-
-    Write-Host "[SUCCESS] BGInfo startup registry entry created."
-
-    #--------------------------------------------------------------------------
-    # Perform Initial BGInfo Execution
-    #--------------------------------------------------------------------------
-
-    # Attempt to execute BGInfo immediately after installation.
-    #
-    # This provides an initial desktop update without requiring the user to
-    # sign out and back in. Failure at this stage is considered non-critical,
-    # as BGInfo is already configured to execute automatically at future
-    # user logons.
-
-    Write-Host "[INFO] Performing initial BGInfo execution..."
-
-    try {
-
-        $process = Start-Process `
-            -FilePath $bgInfoExecutable `
-            -ArgumentList `
-                "`"$configurationFile`" /timer:0 /silent /nolicprompt /log:`"$bgInfoLog`"" `
-            -PassThru `
-            -Wait `
-            -ErrorAction Stop
-
-        switch ($process.ExitCode) {
-
-            0 {
-
-                Write-Host "[SUCCESS] BGInfo completed successfully."
-
-            }
-
-            default {
-
-                Write-Warning (
-                    "BGInfo completed with exit code $($process.ExitCode). " +
-                    "Review the BGInfo log if unexpected behavior occurs."
-                )
-
-            }
-
-        }
-
-    }
-    catch {
-
-        Write-Warning (
-            "Unable to perform the initial BGInfo execution. " +
-            "BGInfo will automatically execute the next time a user signs in."
-        )
-
-        Write-Warning $_.Exception.Message
-
-    }
+    Write-Host "[SUCCESS] Wallpaper refresh requested."
 
     #--------------------------------------------------------------------------
     # Deployment Complete
     #--------------------------------------------------------------------------
 
-    # All deployment tasks completed successfully.
-
-    Write-Host "[SUCCESS] BGInfo deployment completed successfully."
+    Write-Host "[SUCCESS] BGInfo wallpaper configuration completed successfully."
 
 }
-
 catch {
 
     #--------------------------------------------------------------------------
     # Error Handling
     #--------------------------------------------------------------------------
 
-    # Capture deployment errors and display additional diagnostic information.
-    # The exception is rethrown so NinjaOne correctly reports the deployment
-    # as failed.
+    # Capture additional diagnostic information before rethrowing the
+    # exception. This allows NinjaOne to accurately report the deployment
+    # failure while providing meaningful troubleshooting details.
 
-    Write-Host "[ERROR] BGInfo deployment failed."
+    Write-Host "[ERROR] BGInfo wallpaper configuration failed."
 
     Write-Host "[ERROR] Message:"
     Write-Host "        $($_.Exception.Message)"
@@ -413,17 +270,13 @@ catch {
     throw
 
 }
-
 finally {
 
     #--------------------------------------------------------------------------
     # Finalize Logging
     #--------------------------------------------------------------------------
 
-    # Always close the transcript before exiting.
-    #
-    # The Finally block executes regardless of whether the deployment succeeds
-    # or fails, ensuring the transcript is properly finalized.
+    # Always close the transcript regardless of deployment success or failure.
 
     Write-Host "[INFO] Closing deployment transcript."
 
